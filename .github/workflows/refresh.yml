@@ -1,0 +1,57 @@
+name: refresh
+
+# Rebuilds the index every Monday and, when martinfowler.com or the refactoring
+# catalogue has changed, opens or updates one PR with the new index. Only new
+# pages, and ones that failed last time, are fetched.
+#
+# A PR opened with GITHUB_TOKEN doesn't trigger other workflows, so the tests
+# run here, before the PR. The repository must allow GitHub Actions to create
+# pull requests (Settings > Actions > General > Workflow permissions).
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+env:
+  BRANCH: refresh/index
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: rebuild the index
+        run: python3 scripts/build_index.py
+      - name: test the rebuilt index
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: open or update the refresh PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- skills/martin-fowler; then
+            echo "index unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add skills/martin-fowler
+          git commit -m "chore: refresh the index ($(date -u +%Y-%m-%d))"
+          # One branch, rebuilt from main every run: an unmerged refresh is
+          # replaced rather than joined by a second, conflicting PR.
+          git push --force origin "$BRANCH"
+          open_pr="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$open_pr" ]; then
+            gh pr create --base main --head "$BRANCH" \
+              --title "Refresh the index" \
+              --body "Weekly rebuild by scripts/build_index.py; the tests passed in the refresh run. New and changed pages are in the diff. Check whether any new page belongs in reference/first-principles.md."
+          fi
